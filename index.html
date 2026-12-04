@@ -1,114 +1,145 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BLE PWA Shell</title>
-    <style>
-        body { font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #0f172a; color: white; }
-        button { padding: 1rem 2rem; font-size: 1.2rem; cursor: pointer; background: #38bdf8; border: none; border-radius: 8px; color: #0f172a; font-weight: bold; }
-        button:hover { background: #0ea5e9; }
-        #status { margin-top: 1rem; font-size: 0.9rem; color: #94a3b8; }
-    </style>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>BLE PWA Shell</title>
+	<style>
+		body {
+			font-family: sans-serif;
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			justify-content: center;
+			height: 100vh;
+			margin: 0;
+			background: #0f172a;
+			color: white;
+		}
+
+		button {
+			padding: 1rem 2rem;
+			font-size: 1.2rem;
+			cursor: pointer;
+			background: #38bdf8;
+			border: none;
+			border-radius: 8px;
+			color: #0f172a;
+			font-weight: bold;
+		}
+
+		button:hover {
+			background: #0ea5e9;
+		}
+
+		#status {
+			margin-top: 1rem;
+			font-size: 0.9rem;
+			color: #94a3b8;
+		}
+	</style>
 </head>
+
 <body>
-    <h1 id="title">BLE PWA Shell</h1>
-    <button id="connect">Connect BLE</button>
-    <div id="status">Disconnected</div>
-    <script>
-        const params = new URLSearchParams(window.location.search);
-        const deviceId = params.get('device') || 'device';
-        const deviceName = params.get('name') || 'Embedded Device';
-        const pskHex = params.get('key');
-        const serviceUuid = params.get('service') || '0000180a-0000-1000-8000-00805f9b34fb';
-        const charUuid = params.get('char') || '00002a29-0000-1000-8000-00805f9b34fb';
+	<h1 id="title">BLE PWA Shell</h1>
+	<button id="connect">Connect BLE</button>
+	<div id="status">Disconnected</div>
+	<script>
+		const params = new URLSearchParams(window.location.search);
+		const deviceId = params.get('device') || 'device';
+		const deviceName = params.get('name') || 'Embedded Device';
+		const pskHex = params.get('key');
+		const serviceUuid = params.get('service') || '0000180a-0000-1000-8000-00805f9b34fb';
+		const charUuid = params.get('char') || '00002a29-0000-1000-8000-00805f9b34fb';
 
-        document.getElementById('title').textContent = deviceName;
+		document.getElementById('title').textContent = deviceName;
 
-        // Dynamic Manifest
-        const manifest = {
-            id: `/?device=${deviceId}`,
-            name: deviceName,
-            short_name: deviceName,
-            start_url: `/?device=${deviceId}&name=${encodeURIComponent(deviceName)}&service=${serviceUuid}&char=${charUuid}&key=${pskHex || ''}`,
-            display: "standalone",
-            background_color: "#0f172a",
-            theme_color: "#38bdf8"
-        };
-        const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
-        const link = document.createElement('link');
-        link.rel = 'manifest';
-        link.href = URL.createObjectURL(blob);
-        document.head.appendChild(link);
+		// Dynamic Manifest
+		const manifest = {
+			id: `/?device=${deviceId}`,
+			name: deviceName,
+			short_name: deviceName,
+			start_url: `/?device=${deviceId}&name=${encodeURIComponent(deviceName)}&service=${serviceUuid}&char=${charUuid}&key=${pskHex || ''}`,
+			display: "standalone",
+			background_color: "#0f172a",
+			theme_color: "#38bdf8"
+		};
+		const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+		const link = document.createElement('link');
+		link.rel = 'manifest';
+		link.href = URL.createObjectURL(blob);
+		document.head.appendChild(link);
 
-        // Crypto Service for AES-GCM decryption/encryption
-        async function importKey(hexKey) {
-            if (!hexKey) return null;
-            const bytes = new Uint8Array(hexKey.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
-            return await window.crypto.subtle.importKey(
-                "raw",
-                bytes,
-                { name: "AES-GCM" },
-                false,
-                ["encrypt", "decrypt"]
-            );
-        }
+		// Crypto Service for AES-GCM decryption/encryption
+		async function importKey(hexKey) {
+			if (!hexKey) return null;
+			const bytes = new Uint8Array(hexKey.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+			return await window.crypto.subtle.importKey(
+				"raw",
+				bytes,
+				{ name: "AES-GCM" },
+				false,
+				["encrypt", "decrypt"]
+			);
+		}
 
-        async function encryptData(key, plaintext) {
-            if (!key) return new TextEncoder().encode(plaintext);
-            const iv = window.crypto.getRandomValues(new Uint8Array(12));
-            const encoded = new TextEncoder().encode(plaintext);
-            const ciphertext = await window.crypto.subtle.encrypt(
-                { name: "AES-GCM", iv: iv },
-                key,
-                encoded
-            );
-            const combined = new Uint8Array(iv.length + ciphertext.byteLength);
-            combined.set(iv);
-            combined.set(new Uint8Array(ciphertext), iv.length);
-            return combined;
-        }
+		async function encryptData(key, plaintext) {
+			if (!key) return new TextEncoder().encode(plaintext);
+			const iv = window.crypto.getRandomValues(new Uint8Array(12));
+			const encoded = new TextEncoder().encode(plaintext);
+			const ciphertext = await window.crypto.subtle.encrypt(
+				{ name: "AES-GCM", iv: iv },
+				key,
+				encoded
+			);
+			const combined = new Uint8Array(iv.length + ciphertext.byteLength);
+			combined.set(iv);
+			combined.set(new Uint8Array(ciphertext), iv.length);
+			return combined;
+		}
 
-        async function decryptData(key, data) {
-            if (!key) return new TextDecoder().decode(data);
-            const iv = data.slice(0, 12);
-            const ciphertext = data.slice(12);
-            const decrypted = await window.crypto.subtle.decrypt(
-                { name: "AES-GCM", iv: iv },
-                key,
-                ciphertext
-            );
-            return new TextDecoder().decode(decrypted);
-        }
+		async function decryptData(key, data) {
+			if (!key) return new TextDecoder().decode(data);
+			const iv = data.slice(0, 12);
+			const ciphertext = data.slice(12);
+			const decrypted = await window.crypto.subtle.decrypt(
+				{ name: "AES-GCM", iv: iv },
+				key,
+				ciphertext
+			);
+			return new TextDecoder().decode(decrypted);
+		}
 
-        document.getElementById('connect').addEventListener('click', async () => {
-            const statusEl = document.getElementById('status');
-            try {
-                statusEl.textContent = 'Scanning for BLE device...';
-                const device = await navigator.bluetooth.requestDevice({
-                    filters: [{ namePrefix: deviceName }],
-                    optionalServices: [serviceUuid]
-                });
-                
-                statusEl.textContent = 'Connecting to GATT server...';
-                const server = await device.gatt.connect();
-                
-                statusEl.textContent = 'Discovering service...';
-                const service = await server.getPrimaryService(serviceUuid);
-                
-                statusEl.textContent = 'Reading characteristic...';
-                const characteristic = await service.getCharacteristic(charUuid);
-                
-                const key = await importKey(pskHex);
-                const value = await characteristic.readValue();
-                const decrypted = await decryptData(key, value.buffer);
-                
-                statusEl.textContent = `Connected! Data: ${decrypted}`;
-            } catch (e) {
-                console.error(e);
-                statusEl.textContent = `Error: ${e.message}`;
-            }
-        });
-    </script>
+		document.getElementById('connect').addEventListener('click', async () => {
+			const statusEl = document.getElementById('status');
+			try {
+				statusEl.textContent = 'Scanning for BLE device...';
+				const device = await navigator.bluetooth.requestDevice({
+					filters: [{ namePrefix: deviceName }],
+					optionalServices: [serviceUuid]
+				});
+
+				statusEl.textContent = 'Connecting to GATT server...';
+				const server = await device.gatt.connect();
+
+				statusEl.textContent = 'Discovering service...';
+				const service = await server.getPrimaryService(serviceUuid);
+
+				statusEl.textContent = 'Reading characteristic...';
+				const characteristic = await service.getCharacteristic(charUuid);
+
+				const key = await importKey(pskHex);
+				const data = await encryptData(key, "my-secret-credentials");
+				await characteristic.writeValue(data);
+
+				statusEl.textContent = `Connected! Data written.`;
+			} catch (e) {
+				console.error(e);
+				statusEl.textContent = `Error: ${e.message}`;
+			}
+		});
+	</script>
 </body>
+
 </html>
