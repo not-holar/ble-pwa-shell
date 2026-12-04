@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BLE PWA Shell</title>
+    <style>
+        body { font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #0f172a; color: white; }
+        button { padding: 1rem 2rem; font-size: 1.2rem; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <h1>BLE PWA Shell</h1>
+    <button id="connect">Connect BLE</button>
+    <script>
+        const params = new URLSearchParams(window.location.search);
+        const deviceId = params.get('device') || 'device';
+        const deviceName = params.get('name') || 'Embedded Device';
+        const psk = params.get('key');
+
+        // Dynamic Manifest
+        const manifest = {
+            id: `/?device=${deviceId}`,
+            name: deviceName,
+            short_name: deviceName,
+            start_url: `/?device=${deviceId}&name=${encodeURIComponent(deviceName)}`,
+            display: "standalone",
+            background_color: "#0f172a",
+            theme_color: "#38bdf8"
+        };
+        const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = URL.createObjectURL(blob);
+        document.head.appendChild(link);
+
+        document.getElementById('connect').addEventListener('click', async () => {
+            try {
+                const device = await navigator.bluetooth.requestDevice({
+                    filters: [{ namePrefix: deviceName }]
+                });
+                const server = await device.gatt.connect();
+                console.log('Connected to', device.name);
+                // TODO: Implement GATT protocol
+            } catch (e) {
+                console.error(e);
+            }
+        });
+    </script>
+</body>
+</html>
