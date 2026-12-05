@@ -5,6 +5,8 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>BLE PWA Shell</title>
+	<link rel="manifest" href="manifest.json">
+	<meta name="theme-color" content="#38bdf8">
 	<style>
 		body {
 			font-family: sans-serif;
@@ -27,10 +29,21 @@
 			border-radius: 8px;
 			color: #0f172a;
 			font-weight: bold;
+			margin: 0.5rem;
 		}
 
 		button:hover {
 			background: #0ea5e9;
+		}
+
+		#install-btn {
+			display: none;
+			background: #22c55e;
+			color: white;
+		}
+
+		#install-btn:hover {
+			background: #16a34a;
 		}
 
 		#status {
@@ -44,32 +57,48 @@
 <body>
 	<h1 id="title">BLE PWA Shell</h1>
 	<button id="connect">Connect BLE</button>
+	<button id="install-btn">Install App</button>
 	<div id="status">Disconnected</div>
 	<script>
+		// Register Service Worker for PWA installability
+		if ('serviceWorker' in navigator) {
+			navigator.serviceWorker.register('sw.js').catch(console.error);
+		}
+
+		let deferredPrompt;
+		const installBtn = document.getElementById('install-btn');
+
+		window.addEventListener('beforeinstallprompt', (e) => {
+			e.preventDefault();
+			deferredPrompt = e;
+			installBtn.style.display = 'block';
+		});
+
+		installBtn.addEventListener('click', async () => {
+			if (deferredPrompt) {
+				deferredPrompt.prompt();
+				const { outcome } = await deferredPrompt.userChoice;
+				if (outcome === 'accepted') {
+					installBtn.style.display = 'none';
+				}
+				deferredPrompt = null;
+			}
+		});
+
 		const params = new URLSearchParams(window.location.search);
-		const deviceId = params.get('device') || 'device';
-		const deviceName = params.get('name') || 'Embedded Device';
-		const pskHex = params.get('key');
-		const serviceUuid = params.get('service') || '0000180a-0000-1000-8000-00805f9b34fb';
-		const charUuid = params.get('char') || '00002a29-0000-1000-8000-00805f9b34fb';
+		const deviceId = params.get('device') || localStorage.getItem('deviceId') || 'device';
+		const deviceName = params.get('name') || localStorage.getItem('deviceName') || 'Embedded Device';
+		const pskHex = params.get('key') || localStorage.getItem('pskHex');
+		const serviceUuid = params.get('service') || localStorage.getItem('serviceUuid') || '0000180a-0000-1000-8000-00805f9b34fb';
+		const charUuid = params.get('char') || localStorage.getItem('charUuid') || '00002a29-0000-1000-8000-00805f9b34fb';
+
+		if (params.has('device')) localStorage.setItem('deviceId', deviceId);
+		if (params.has('name')) localStorage.setItem('deviceName', deviceName);
+		if (params.has('key')) localStorage.setItem('pskHex', pskHex);
+		if (params.has('service')) localStorage.setItem('serviceUuid', serviceUuid);
+		if (params.has('char')) localStorage.setItem('charUuid', charUuid);
 
 		document.getElementById('title').textContent = deviceName;
-
-		// Dynamic Manifest
-		const manifest = {
-			id: `/?device=${deviceId}`,
-			name: deviceName,
-			short_name: deviceName,
-			start_url: `/?device=${deviceId}&name=${encodeURIComponent(deviceName)}&service=${serviceUuid}&char=${charUuid}&key=${pskHex || ''}`,
-			display: "standalone",
-			background_color: "#0f172a",
-			theme_color: "#38bdf8"
-		};
-		const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
-		const link = document.createElement('link');
-		link.rel = 'manifest';
-		link.href = URL.createObjectURL(blob);
-		document.head.appendChild(link);
 
 		// Crypto Service for AES-GCM decryption/encryption
 		async function importKey(hexKey) {
