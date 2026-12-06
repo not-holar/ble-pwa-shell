@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ble-pwa-shell-v3';
+const CACHE_NAME = 'ble-pwa-shell-v4';
 const ASSETS = [
     './',
     './index.html',
@@ -23,7 +23,38 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
+    if (e.request.method !== 'GET') return;
+
+    // Navigation requests (index.html shell page): try network first, fallback to cache when offline
+    if (e.request.mode === 'navigate') {
+        e.respondWith(
+            fetch(e.request)
+                .then((networkRes) => {
+                    if (networkRes && networkRes.status === 200) {
+                        const clone = networkRes.clone();
+                        caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
+                    }
+                    return networkRes;
+                })
+                .catch(() => caches.match(e.request, { ignoreSearch: true }))
+        );
+        return;
+    }
+
+    // Stale-While-Revalidate for shell static assets (manifest.json, icon.png, etc.)
     e.respondWith(
-        caches.match(e.request, { ignoreSearch: true }).then((res) => res || fetch(e.request))
+        caches.match(e.request, { ignoreSearch: true }).then((cachedRes) => {
+            const fetchPromise = fetch(e.request)
+                .then((networkRes) => {
+                    if (networkRes && networkRes.status === 200) {
+                        const clone = networkRes.clone();
+                        caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
+                    }
+                    return networkRes;
+                })
+                .catch(() => { /* Ignore offline fetch errors */ });
+
+            return cachedRes || fetchPromise;
+        })
     );
 });

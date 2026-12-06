@@ -3,10 +3,12 @@
 
 <head>
 	<meta charset="UTF-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 	<title>BLE PWA Shell</title>
 	<link rel="manifest" href="manifest.json">
-	<meta name="theme-color" content="#38bdf8">
+	<meta name="theme-color" content="#0f172a">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 	<style>
 		body {
 			font-family: sans-serif;
@@ -112,9 +114,11 @@
 		<button id="reconnect-btn">Reconnect BLE</button>
 	</div>
 	<script>
-		// Register Service Worker for PWA installability
+		// Register Service Worker for PWA installability and background GitHub Pages shell sync
 		if ('serviceWorker' in navigator) {
-			navigator.serviceWorker.register('sw.js').catch(console.error);
+			navigator.serviceWorker.register('sw.js').then((reg) => {
+				reg.update();
+			}).catch(console.error);
 		}
 
 		let deferredPrompt;
@@ -155,6 +159,29 @@
 		if (params.has('key')) localStorage.setItem('pskHex', pskHex);
 		if (params.has('service')) localStorage.setItem('serviceUuid', serviceUuid);
 		if (params.has('char')) localStorage.setItem('charUuid', charUuid);
+
+		function applyThemeColor(color) {
+			if (!color || typeof color !== 'string') return;
+			const trimmed = color.trim();
+			if (!trimmed) return;
+			const meta = document.querySelector('meta[name="theme-color"]');
+			if (meta) meta.setAttribute('content', trimmed);
+			document.documentElement.style.backgroundColor = trimmed;
+			document.body.style.backgroundColor = trimmed;
+			if (uiContainer) uiContainer.style.backgroundColor = trimmed;
+			localStorage.setItem(`theme_color_${deviceId}`, trimmed);
+		}
+
+		function extractThemeColor(html) {
+			const match = html.match(/<meta[^>]+name=["']theme-color["'][^>]+content=["']([^"']+)["']/i)
+				|| html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']theme-color["']/i);
+			return match ? match[1] : null;
+		}
+
+		const initialTheme = params.get('theme') || localStorage.getItem(`theme_color_${deviceId}`);
+		if (initialTheme) {
+			applyThemeColor(initialTheme);
+		}
 
 		document.getElementById('title').textContent = deviceName;
 
@@ -283,6 +310,10 @@
 		}
 
 		function mountWebUi(html) {
+			const extractedTheme = extractThemeColor(html);
+			if (extractedTheme) {
+				applyThemeColor(extractedTheme);
+			}
 			uiContainer.srcdoc = injectFetchBridge(html);
 			uiContainer.style.display = 'block';
 			shellUi.style.display = 'none';
@@ -493,6 +524,10 @@
 
 		window.addEventListener('message', async (event) => {
 			const { type, id, method, url, body } = event.data;
+			if (type === 'set-theme-color' && event.data.color) {
+				applyThemeColor(event.data.color);
+				return;
+			}
 			if (type === 'ble-connect-request') {
 				connectWithPicker();
 				return;
