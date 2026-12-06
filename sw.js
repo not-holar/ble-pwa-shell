@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ble-pwa-shell-v4';
+const CACHE_NAME = 'ble-pwa-shell-v5';
 const ASSETS = [
     './',
     './index.html',
@@ -24,6 +24,11 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
     if (e.request.method !== 'GET') return;
+    const url = new URL(e.request.url);
+    if (url.pathname.endsWith('/favicon.ico')) {
+        e.respondWith(new Response('', { status: 204, statusText: 'No Content' }));
+        return;
+    }
 
     // Navigation requests (index.html shell page): try network first, fallback to cache when offline
     if (e.request.mode === 'navigate') {
