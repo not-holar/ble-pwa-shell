@@ -192,6 +192,7 @@
 		const OP_GET_CONFIG = 0x03;
 		const OP_SET_CONFIG = 0x04;
 		const OP_RUN_COMMAND = 0x05;
+		const OP_STATUS_UPDATE = 0x06;
 
 		let bleDevice = null;
 		let bleChar = null;
@@ -434,6 +435,12 @@
 					if (pending) {
 						pendingResolvers.delete(op & 0x7F);
 						pending.resolve(assembled);
+					} else if ((op & 0x7F) === OP_STATUS_UPDATE) {
+						// Push unsolicited status update to the UI
+						const json = new TextDecoder().decode(assembled);
+						if (uiContainer.contentWindow) {
+							uiContainer.contentWindow.postMessage({ type: 'sse-update', data: json }, '*');
+						}
 					}
 				}
 			} catch (e) {
