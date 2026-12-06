@@ -191,6 +191,7 @@
 		const OP_GET_WEBUI = 0x02;
 		const OP_GET_CONFIG = 0x03;
 		const OP_SET_CONFIG = 0x04;
+		const OP_RUN_COMMAND = 0x05;
 
 		let bleDevice = null;
 		let bleChar = null;
@@ -290,7 +291,7 @@
 	});
 	window.fetch = function(input, init) {
 		const url = typeof input === 'string' ? input : (input && input.url) || '';
-		if (url.includes('/api/config')) {
+		if (url.includes('/api/config') || url.includes('/api/command')) {
 			const method = (init && init.method ? init.method : 'GET').toUpperCase();
 			const body = init && init.body ? String(init.body) : '';
 			const id = nextId++;
@@ -543,6 +544,9 @@
 							const bytes = await sendBleCommand(OP_SET_CONFIG, new TextEncoder().encode(body));
 							responseData = new TextDecoder().decode(bytes);
 						}
+					} else if (url.includes('/api/command')) {
+						const bytes = await sendBleCommand(OP_RUN_COMMAND, new TextEncoder().encode(body));
+						responseData = new TextDecoder().decode(bytes);
 					}
 					uiContainer.contentWindow.postMessage({ type: 'fetch-response', id, success: true, data: responseData }, '*');
 				} catch (e) {
