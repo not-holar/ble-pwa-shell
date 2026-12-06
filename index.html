@@ -219,10 +219,22 @@
 			return new Uint8Array(decrypted);
 		}
 
-		function updateStatus(text, { offline = false, showReconnect = false } = {}) {
+		let lastShellStatus = { text: 'Offline (No Cache)', offline: true, connected: false };
+
+		function updateStatus(text, { offline = false, showReconnect = false, connected = null } = {}) {
+			const isConnected = connected !== null ? connected : Boolean(bleChar);
+			lastShellStatus = { text, offline, connected: isConnected };
 			statusText.textContent = text;
 			statusText.style.color = offline ? '#cf6679' : '#94a3b8';
 			reconnectBtn.style.display = showReconnect ? 'inline-block' : 'none';
+			if (uiContainer.contentWindow) {
+				uiContainer.contentWindow.postMessage({
+					type: 'ble-status',
+					text,
+					offline,
+					connected: isConnected
+				}, '*');
+			}
 		}
 
 		function injectFetchBridge(html) {
@@ -274,11 +286,18 @@
 			uiContainer.srcdoc = injectFetchBridge(html);
 			uiContainer.style.display = 'block';
 			shellUi.style.display = 'none';
+			statusBar.style.display = 'none';
 		}
 
 		uiContainer.addEventListener('load', () => {
-			if (bleChar) {
-				uiContainer.contentWindow.postMessage({ type: 'ble-connected' }, '*');
+			if (uiContainer.contentWindow) {
+				uiContainer.contentWindow.postMessage({
+					type: 'ble-status',
+					...lastShellStatus
+				}, '*');
+				if (bleChar) {
+					uiContainer.contentWindow.postMessage({ type: 'ble-connected' }, '*');
+				}
 			}
 		});
 
@@ -391,7 +410,7 @@
 		}
 
 		async function syncWebUi(remoteVersion) {
-			updateStatus('Syncing WebUI...');
+			updateStatus('Syncing WebUI...', { connected: true });
 			const htmlBytes = await sendBleCommand(OP_GET_WEBUI);
 			const html = new TextDecoder().decode(htmlBytes);
 
@@ -402,7 +421,7 @@
 
 		async function onConnected(device, server) {
 			bleDevice = device;
-			updateStatus('Discovering service...');
+			updateStatus('Discovering service...', { connected: false });
 			const service = await server.getPrimaryService(serviceUuid);
 			bleChar = await service.getCharacteristic(charUuid);
 			await bleChar.startNotifications();
@@ -410,11 +429,11 @@
 
 			device.addEventListener('gattserverdisconnected', () => {
 				bleChar = null;
-				updateStatus('Offline (Disconnected)', { offline: true, showReconnect: true });
+				updateStatus('Offline', { offline: true, showReconnect: true, connected: false });
 				autoReconnect();
 			});
 
-			updateStatus('Checking WebUI version...');
+			updateStatus('Checking WebUI version...', { connected: true });
 			const remoteVersionBytes = await sendBleCommand(OP_GET_VERSION);
 			const remoteVersion = new TextDecoder().decode(remoteVersionBytes);
 			const localVersion = localStorage.getItem(`webui_version_${deviceId}`);
@@ -424,7 +443,7 @@
 			} else if (!uiContainer.srcdoc) {
 				renderCachedUi();
 			}
-			updateStatus('Connected (BLE)');
+			updateStatus('Online', { connected: true });
 			if (uiContainer.contentWindow) {
 				uiContainer.contentWindow.postMessage({ type: 'ble-connected' }, '*');
 			}
@@ -474,6 +493,10 @@
 
 		window.addEventListener('message', async (event) => {
 			const { type, id, method, url, body } = event.data;
+			if (type === 'ble-connect-request') {
+				connectWithPicker();
+				return;
+			}
 			if (type === 'fetch-request') {
 				try {
 					let responseData;
@@ -496,10 +519,6 @@
 		renderCachedUi();
 		autoReconnect();
 	</script>
-</body>
-
-</html>
-</script>
 </body>
 
 </html>
