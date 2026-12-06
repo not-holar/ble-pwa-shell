@@ -18,6 +18,51 @@
 			margin: 0;
 			background: #0f172a;
 			color: white;
+			overflow: hidden;
+		}
+
+		#ui-container {
+			position: absolute;
+			top: 0;
+			left: 0;
+			width: 100%;
+			height: 100%;
+			border: none;
+			display: none;
+			background: #0f172a;
+		}
+
+		#shell-ui {
+			display: flex;
+			flex-direction: column;
+			align-items: center;
+			z-index: 10;
+		}
+
+		#status-bar {
+			position: fixed;
+			bottom: 0;
+			left: 0;
+			width: 100%;
+			padding: 0.45rem 0.75rem;
+			box-sizing: border-box;
+			background: rgba(15, 23, 42, 0.94);
+			border-top: 1px solid #334155;
+			font-size: 0.8rem;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			gap: 0.75rem;
+			color: #94a3b8;
+			z-index: 100;
+		}
+
+		#reconnect-btn {
+			display: none;
+			padding: 0.25rem 0.7rem;
+			font-size: 0.75rem;
+			margin: 0;
+			border-radius: 5px;
 		}
 
 		button {
@@ -55,10 +100,17 @@
 </head>
 
 <body>
-	<h1 id="title">BLE PWA Shell</h1>
-	<button id="connect">Connect BLE</button>
-	<button id="install-btn">Install App</button>
-	<div id="status">Disconnected</div>
+	<iframe id="ui-container"></iframe>
+	<div id="shell-ui">
+		<h1 id="title">BLE PWA Shell</h1>
+		<button id="connect">Connect BLE</button>
+		<button id="install-btn">Install App</button>
+		<div id="status">Disconnected</div>
+	</div>
+	<div id="status-bar">
+		<span id="status-text">Offline (No Cache)</span>
+		<button id="reconnect-btn">Reconnect BLE</button>
+	</div>
 	<script>
 		// Register Service Worker for PWA installability
 		if ('serviceWorker' in navigator) {
@@ -67,6 +119,12 @@
 
 		let deferredPrompt;
 		const installBtn = document.getElementById('install-btn');
+		const uiContainer = document.getElementById('ui-container');
+		const shellUi = document.getElementById('shell-ui');
+		const statusBar = document.getElementById('status-bar');
+		const statusText = document.getElementById('status-text');
+		const reconnectBtn = document.getElementById('reconnect-btn');
+		const statusEl = document.getElementById('status');
 
 		window.addEventListener('beforeinstallprompt', (e) => {
 			e.preventDefault();
@@ -100,23 +158,46 @@
 
 		document.getElementById('title').textContent = deviceName;
 
+		const FLAG_START = 0x01;
+		const FLAG_END = 0x02;
+		const OP_GET_VERSION = 0x01;
+		const OP_GET_WEBUI = 0x02;
+		const OP_GET_CONFIG = 0x03;
+		const OP_SET_CONFIG = 0x04;
+
+		let bleDevice = null;
+		let bleChar = null;
+		let cachedCryptoKey = null;
+		let rxChunks = [];
+		let pendingResolvers = new Map();
+		let bleQueue = Promise.resolve();
+		let nonceCounter = BigInt(Math.floor(Math.random() * 0xFFFFFFFF));
+
 		// Crypto Service for AES-GCM decryption/encryption
-		async function importKey(hexKey) {
-			if (!hexKey) return null;
-			const bytes = new Uint8Array(hexKey.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
-			return await window.crypto.subtle.importKey(
+		async function getCryptoKey() {
+			if (cachedCryptoKey) return cachedCryptoKey;
+			if (!pskHex) return null;
+			const bytes = new Uint8Array(pskHex.match(/.{1,2}/g).map(byte => parseInt(byte, 16)));
+			cachedCryptoKey = await window.crypto.subtle.importKey(
 				"raw",
 				bytes,
 				{ name: "AES-GCM" },
 				false,
 				["encrypt", "decrypt"]
 			);
+			return cachedCryptoKey;
 		}
 
 		async function encryptData(key, plaintext) {
-			if (!key) return new TextEncoder().encode(plaintext);
-			const iv = window.crypto.getRandomValues(new Uint8Array(12));
-			const encoded = new TextEncoder().encode(plaintext);
+			const encoded = plaintext instanceof Uint8Array
+				? plaintext
+				: new TextEncoder().encode(plaintext);
+			if (!key) return encoded;
+			const iv = new Uint8Array(12);
+			const view = new DataView(iv.buffer);
+			view.setUint32(0, Date.now() & 0xFFFFFFFF, true);
+			view.setBigUint64(4, nonceCounter++, true);
+
 			const ciphertext = await window.crypto.subtle.encrypt(
 				{ name: "AES-GCM", iv: iv },
 				key,
@@ -128,47 +209,297 @@
 			return combined;
 		}
 
-		async function decryptData(key, data) {
-			if (!key) return new TextDecoder().decode(data);
-			const iv = data.slice(0, 12);
-			const ciphertext = data.slice(12);
+		async function decryptChunk(key, nonce, ciphertext) {
+			if (!key) return ciphertext;
 			const decrypted = await window.crypto.subtle.decrypt(
-				{ name: "AES-GCM", iv: iv },
+				{ name: "AES-GCM", iv: nonce },
 				key,
 				ciphertext
 			);
-			return new TextDecoder().decode(decrypted);
+			return new Uint8Array(decrypted);
 		}
 
-		document.getElementById('connect').addEventListener('click', async () => {
-			const statusEl = document.getElementById('status');
+		function updateStatus(text, { offline = false, showReconnect = false } = {}) {
+			statusText.textContent = text;
+			statusText.style.color = offline ? '#cf6679' : '#94a3b8';
+			reconnectBtn.style.display = showReconnect ? 'inline-block' : 'none';
+		}
+
+		function injectFetchBridge(html) {
+			const bridgeScript = `<script>
+(function() {
+	const origFetch = window.fetch.bind(window);
+	const pending = new Map();
+	let nextId = 1;
+	window.addEventListener('message', (e) => {
+		const msg = e.data;
+		if (!msg) return;
+		if (msg.type === 'fetch-response' && pending.has(msg.id)) {
+			const { resolve, reject } = pending.get(msg.id);
+			pending.delete(msg.id);
+			if (msg.success) {
+				resolve(new Response(msg.data, {
+					status: 200,
+					headers: { 'Content-Type': msg.contentType || 'application/json' }
+				}));
+			} else {
+				reject(new Error(msg.error || 'BLE request failed'));
+			}
+		} else if (msg.type === 'ble-connected') {
+			if (typeof loadConfig === 'function') loadConfig();
+		}
+	});
+	window.fetch = function(input, init) {
+		const url = typeof input === 'string' ? input : (input && input.url) || '';
+		if (url.includes('/api/config')) {
+			const method = (init && init.method ? init.method : 'GET').toUpperCase();
+			const body = init && init.body ? String(init.body) : '';
+			const id = nextId++;
+			return new Promise((resolve, reject) => {
+				pending.set(id, { resolve, reject });
+				window.parent.postMessage({ type: 'fetch-request', id, method, url, body }, '*');
+			});
+		}
+		return origFetch(input, init);
+	};
+})();
+<\/script>`;
+			if (html.includes('<head>')) {
+				return html.replace('<head>', '<head>' + bridgeScript);
+			}
+			return bridgeScript + html;
+		}
+
+		function mountWebUi(html) {
+			uiContainer.srcdoc = injectFetchBridge(html);
+			uiContainer.style.display = 'block';
+			shellUi.style.display = 'none';
+		}
+
+		uiContainer.addEventListener('load', () => {
+			if (bleChar) {
+				uiContainer.contentWindow.postMessage({ type: 'ble-connected' }, '*');
+			}
+		});
+
+		function renderCachedUi() {
+			const cachedHtml = localStorage.getItem(`webui_html_${deviceId}`);
+			if (cachedHtml) {
+				mountWebUi(cachedHtml);
+				updateStatus('Offline (Cached)', { offline: true, showReconnect: true });
+				return true;
+			}
+			return false;
+		}
+
+		function sendBleCommand(op, payload = new Uint8Array(0)) {
+			const run = async () => {
+				if (!bleChar) throw new Error("Not connected");
+				const key = await getCryptoKey();
+				const plaintext = new Uint8Array(1 + payload.length);
+				plaintext[0] = op;
+				plaintext.set(payload, 1);
+				const encrypted = await encryptData(key, plaintext);
+
+				const responsePromise = new Promise((resolve, reject) => {
+					const timeout = setTimeout(() => {
+						pendingResolvers.delete(op);
+						reject(new Error("Command timeout"));
+					}, 20000);
+					pendingResolvers.set(op, {
+						resolve: (data) => {
+							clearTimeout(timeout);
+							resolve(data);
+						},
+						reject: (err) => {
+							clearTimeout(timeout);
+							reject(err);
+						}
+					});
+				});
+
+				const CHUNK_SIZE = 200;
+				for (let i = 0; i < encrypted.length; i += CHUNK_SIZE) {
+					const chunk = encrypted.slice(i, i + CHUNK_SIZE);
+					let flags = 0;
+					if (i === 0) flags |= FLAG_START;
+					if (i + CHUNK_SIZE >= encrypted.length) flags |= FLAG_END;
+
+					const frame = new Uint8Array(2 + chunk.length);
+					frame[0] = flags;
+					frame[1] = 0;
+					frame.set(chunk, 2);
+					await bleChar.writeValue(frame);
+				}
+
+				return await responsePromise;
+			};
+
+			const queued = bleQueue.then(run, run);
+			bleQueue = queued.catch(() => { });
+			return queued;
+		}
+
+		async function handleBleNotification(event) {
 			try {
-				statusEl.textContent = 'Scanning for BLE device...';
+				const data = new Uint8Array(event.target.value.buffer);
+				if (data.length < 16) return;
+				const flags = data[0];
+				const op = data[1];
+				const nonce = data.slice(4, 16);
+				const ciphertext = data.slice(16);
+
+				const key = await getCryptoKey();
+				const plainChunk = await decryptChunk(key, nonce, ciphertext);
+
+				if (flags & FLAG_START) rxChunks = [];
+				rxChunks.push(plainChunk);
+
+				if (op === 0x82) {
+					const totalBytes = rxChunks.reduce((sum, c) => sum + c.length, 0);
+					updateStatus(`Syncing WebUI... (${(totalBytes / 1024).toFixed(1)} KB)`);
+				}
+
+				if (flags & FLAG_END) {
+					const totalLen = rxChunks.reduce((sum, c) => sum + c.length, 0);
+					const assembled = new Uint8Array(totalLen);
+					let offset = 0;
+					for (const c of rxChunks) {
+						assembled.set(c, offset);
+						offset += c.length;
+					}
+					rxChunks = [];
+
+					if (op === 0xFF) {
+						const errMsg = new TextDecoder().decode(assembled);
+						for (const [k, p] of pendingResolvers.entries()) {
+							p.reject(new Error(errMsg));
+							pendingResolvers.delete(k);
+						}
+						return;
+					}
+
+					const pending = pendingResolvers.get(op & 0x7F);
+					if (pending) {
+						pendingResolvers.delete(op & 0x7F);
+						pending.resolve(assembled);
+					}
+				}
+			} catch (e) {
+				console.error("Notification decrypt/parse error:", e);
+			}
+		}
+
+		async function syncWebUi(remoteVersion) {
+			updateStatus('Syncing WebUI...');
+			const htmlBytes = await sendBleCommand(OP_GET_WEBUI);
+			const html = new TextDecoder().decode(htmlBytes);
+
+			localStorage.setItem(`webui_html_${deviceId}`, html);
+			localStorage.setItem(`webui_version_${deviceId}`, remoteVersion);
+			mountWebUi(html);
+		}
+
+		async function onConnected(device, server) {
+			bleDevice = device;
+			updateStatus('Discovering service...');
+			const service = await server.getPrimaryService(serviceUuid);
+			bleChar = await service.getCharacteristic(charUuid);
+			await bleChar.startNotifications();
+			bleChar.addEventListener('characteristicvaluechanged', handleBleNotification);
+
+			device.addEventListener('gattserverdisconnected', () => {
+				bleChar = null;
+				updateStatus('Offline (Disconnected)', { offline: true, showReconnect: true });
+				autoReconnect();
+			});
+
+			updateStatus('Checking WebUI version...');
+			const remoteVersionBytes = await sendBleCommand(OP_GET_VERSION);
+			const remoteVersion = new TextDecoder().decode(remoteVersionBytes);
+			const localVersion = localStorage.getItem(`webui_version_${deviceId}`);
+
+			if (remoteVersion !== localVersion || !localStorage.getItem(`webui_html_${deviceId}`)) {
+				await syncWebUi(remoteVersion);
+			} else if (!uiContainer.srcdoc) {
+				renderCachedUi();
+			}
+			updateStatus('Connected (BLE)');
+			if (uiContainer.contentWindow) {
+				uiContainer.contentWindow.postMessage({ type: 'ble-connected' }, '*');
+			}
+		}
+
+		async function autoReconnect() {
+			if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+			const devices = await navigator.bluetooth.getDevices();
+			const device = devices.find(d => d.name === deviceName || d.id === localStorage.getItem('bleDeviceId'));
+			if (device) {
+				try {
+					updateStatus('Connecting...');
+					const server = await device.gatt.connect();
+					await onConnected(device, server);
+				} catch (e) {
+					console.warn("Auto-reconnect failed", e);
+					updateStatus('Offline (Cached)', { offline: true, showReconnect: true });
+				}
+			}
+		}
+
+		async function connectWithPicker() {
+			try {
+				updateStatus('Scanning...');
+				statusEl.textContent = 'Scanning...';
 				const device = await navigator.bluetooth.requestDevice({
 					filters: [{ namePrefix: deviceName }],
 					optionalServices: [serviceUuid]
 				});
-
-				statusEl.textContent = 'Connecting to GATT server...';
+				localStorage.setItem('bleDeviceId', device.id);
+				updateStatus('Connecting...');
+				statusEl.textContent = 'Connecting...';
 				const server = await device.gatt.connect();
-
-				statusEl.textContent = 'Discovering service...';
-				const service = await server.getPrimaryService(serviceUuid);
-
-				statusEl.textContent = 'Reading characteristic...';
-				const characteristic = await service.getCharacteristic(charUuid);
-
-				const key = await importKey(pskHex);
-				const data = await encryptData(key, "my-secret-credentials");
-				await characteristic.writeValue(data);
-
-				statusEl.textContent = `Connected! Data written.`;
+				await onConnected(device, server);
 			} catch (e) {
-				console.error(e);
 				statusEl.textContent = `Error: ${e.message}`;
+				if (localStorage.getItem(`webui_html_${deviceId}`)) {
+					updateStatus('Offline (Cached)', { offline: true, showReconnect: true });
+				} else {
+					updateStatus('Offline (No Cache)', { offline: true });
+				}
+			}
+		}
+
+		document.getElementById('connect').addEventListener('click', connectWithPicker);
+		reconnectBtn.addEventListener('click', connectWithPicker);
+
+		window.addEventListener('message', async (event) => {
+			const { type, id, method, url, body } = event.data;
+			if (type === 'fetch-request') {
+				try {
+					let responseData;
+					if (url.includes('/api/config')) {
+						if (method === 'GET') {
+							const bytes = await sendBleCommand(OP_GET_CONFIG);
+							responseData = new TextDecoder().decode(bytes);
+						} else if (method === 'POST') {
+							const bytes = await sendBleCommand(OP_SET_CONFIG, new TextEncoder().encode(body));
+							responseData = new TextDecoder().decode(bytes);
+						}
+					}
+					uiContainer.contentWindow.postMessage({ type: 'fetch-response', id, success: true, data: responseData }, '*');
+				} catch (e) {
+					uiContainer.contentWindow.postMessage({ type: 'fetch-response', id, success: false, error: e.message }, '*');
+				}
 			}
 		});
+
+		renderCachedUi();
+		autoReconnect();
 	</script>
+</body>
+
+</html>
+</script>
 </body>
 
 </html>
